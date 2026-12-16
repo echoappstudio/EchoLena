@@ -5,6 +5,7 @@ import Foundation
 protocol EchoLenaViewControllerDelegate: AnyObject {
     func echoLenaViewController(_ controller: EchoLenaViewController, copy entry: ClipboardEntry)
     func echoLenaViewController(_ controller: EchoLenaViewController, togglePin entry: ClipboardEntry)
+    func echoLenaViewController(_ controller: EchoLenaViewController, delete entry: ClipboardEntry)
     func echoLenaViewControllerClearRecent(_ controller: EchoLenaViewController)
     func echoLenaViewController(_ controller: EchoLenaViewController, setRecordingPaused paused: Bool)
     func echoLenaViewController(_ controller: EchoLenaViewController, setRecentLimit limit: Int)
@@ -181,6 +182,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, EchoLenaViewController
 
     func echoLenaViewController(_ controller: EchoLenaViewController, togglePin entry: ClipboardEntry) {
         history.togglePin(id: entry.id)
+        saveHistory()
+        shelfController.update(history: history, recordingPaused: isRecordingPaused)
+    }
+
+    func echoLenaViewController(_ controller: EchoLenaViewController, delete entry: ClipboardEntry) {
+        history.remove(id: entry.id)
         saveHistory()
         shelfController.update(history: history, recordingPaused: isRecordingPaused)
     }

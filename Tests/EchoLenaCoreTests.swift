@@ -9,6 +9,21 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
     }
 }
 
+private func testDeleteRemovesPinnedAndRecentItems() {
+    var history = ClipboardHistory(maxRecentItems: 20)
+    history.record("Pinned one", at: Date(timeIntervalSince1970: 1))
+    history.record("Recent one", at: Date(timeIntervalSince1970: 2))
+    let pinnedID = history.entries.first { $0.text == "Pinned one" }!.id
+    history.togglePin(id: pinnedID)
+
+    history.remove(id: pinnedID)
+    expect(history.entries.map(\.text) == ["Recent one"], "deleting a pinned entry should remove only that entry")
+
+    let recentID = history.entries[0].id
+    history.remove(id: recentID)
+    expect(history.entries.isEmpty, "deleting the last recent entry should leave the history empty")
+}
+
 private func testRecordingIgnoresBlankTextAndDeduplicates() {
     var history = ClipboardHistory(maxRecentItems: 20)
     let firstDate = Date(timeIntervalSince1970: 100)
@@ -266,6 +281,7 @@ struct CoreTestRunner {
             failures += 1
             fputs("FAIL: archive round trip threw \(error)\n", stderr)
         }
+        testDeleteRemovesPinnedAndRecentItems()
 
         if failures > 0 {
             fputs("\(failures) core test(s) failed.\n", stderr)

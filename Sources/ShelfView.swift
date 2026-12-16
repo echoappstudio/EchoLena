@@ -55,6 +55,7 @@ final class ShelfModel {
 
     @ObservationIgnored var onCopy: (ClipboardEntry) -> Void = { _ in }
     @ObservationIgnored var onTogglePin: (ClipboardEntry) -> Void = { _ in }
+    @ObservationIgnored var onDelete: (ClipboardEntry) -> Void = { _ in }
     @ObservationIgnored var onSetPaused: (Bool) -> Void = { _ in }
     @ObservationIgnored var onClearRecent: () -> Void = {}
     @ObservationIgnored var onShowMenu: () -> Void = {}
@@ -205,7 +206,8 @@ struct ShelfView: View {
             palette: palette,
             showSourceIcon: model.preferences.showSourceIcons,
             copy: { model.onCopy(entry) },
-            togglePin: { model.onTogglePin(entry) }
+            togglePin: { model.onTogglePin(entry) },
+            delete: { model.onDelete(entry) }
         )
     }
 
@@ -291,6 +293,7 @@ struct EntryRow: View {
     let showSourceIcon: Bool
     let copy: () -> Void
     let togglePin: () -> Void
+    let delete: () -> Void
     @State private var hovering = false
 
     private var source: SourceAppInfo? {
@@ -342,8 +345,15 @@ struct EntryRow: View {
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onHover { hovering = $0 }
         .onTapGesture(perform: copy)
+        .contextMenu {
+            Button("Copy", action: copy)
+            Button(entry.isPinned ? "Unpin" : "Pin", action: togglePin)
+            Divider()
+            Button("Delete", role: .destructive, action: delete)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: "Copy", copy)
+        .accessibilityAction(named: "Delete", delete)
         .help("Click to copy")
     }
 
@@ -491,6 +501,10 @@ final class EchoLenaViewController: NSViewController {
         model.onTogglePin = { [weak self] entry in
             guard let self else { return }
             self.delegate?.echoLenaViewController(self, togglePin: entry)
+        }
+        model.onDelete = { [weak self] entry in
+            guard let self else { return }
+            self.delegate?.echoLenaViewController(self, delete: entry)
         }
         model.onSetPaused = { [weak self] paused in
             guard let self else { return }
