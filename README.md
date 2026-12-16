@@ -32,9 +32,8 @@
 ## Install
 
 1. Download the ZIP from the latest release and unzip it.
-2. Move **EchoLena.app** to your **Applications** folder before opening it (choose **Replace** when updating).
-3. Open it once.
-4. Click its clipboard icon in the menu bar to search or use your history.
+2. Move **EchoLena.app** to your **Applications** folder, then open it. It is signed and notarized by Apple.
+3. Click its clipboard icon in the menu bar to search or use your history.
 
 ## Privacy
 
@@ -53,3 +52,7 @@ bash Scripts/build.sh
 The build creates a Universal 2 app and validates its bundle, signature, architectures, and packaged self-test.
 
 </details>
+
+## License
+
+MIT. See [LICENSE](LICENSE).
