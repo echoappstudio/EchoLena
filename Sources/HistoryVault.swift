@@ -40,6 +40,65 @@ enum HistoryVault {
         let box = try AES.GCM.SealedBox(combined: Data(sealed.dropFirst(magic.count + 1)))
         return try AES.GCM.open(box, using: SymmetricKey(data: key))
     }
+
+    /// The envelope's format version, or nil when the data isn't a sealed history at all.
+    static func envelopeFormatVersion(of data: Data) -> UInt8? {
+        guard data.count > magic.count, data.prefix(magic.count) == magic else { return nil }
+        return data[data.startIndex + magic.count]
+    }
+}
+
+/// How this copy of EchoLena is signed.
+enum AppSigning {
+    /// kSecCodeSignatureAdhoc: sealed without a signing identity. It isn't imported into Swift.
+    private static let adHocFlag: UInt32 = 0x0002
+
+    /// The decision on its own, so it can be tested without signing anything.
+    static func isTestBuild(flags: UInt32, hasCertificates: Bool) -> Bool {
+        !hasCertificates || flags & adHocFlag != 0
+    }
+
+    /// True for an ad-hoc or unsigned build. Self-signed CI builds and Developer ID releases
+    /// carry a certificate, so they count as signed.
+    static var isTestBuild: Bool {
+        guard let information = signingInformation else { return true }
+        let flags = (information[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
+        let certificates = information[kSecCodeInfoCertificates as String] as? [Any]
+        return isTestBuild(flags: flags, hasCertificates: !(certificates ?? []).isEmpty)
+    }
+
+    private static var signingInformation: [String: Any]? {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
+        var information: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+              let dictionary = information as? [String: Any] else { return nil }
+        return dictionary
+    }
+}
+
+/// Where this copy of the app keeps the saved history and its key.
+///
+/// An ad-hoc build (dist/EchoLena.app, CI's pull-request build) gets its own preferences suite
+/// and Keychain item, so opening a test build can never convert or overwrite the real history
+/// or touch the real key. A signed build (CI's self-signed one, a Developer ID release) keeps
+/// the real ones.
+enum HistoryLocation {
+    static let testSuiteName = "com.echoapps.echolena.adhoc"
+    static let testKeychainService = "com.echoapps.echolena.adhoc"
+
+    static var defaults: UserDefaults { defaults(isTestBuild: AppSigning.isTestBuild) }
+    static var keyStore: HistoryKeyStore { keyStore(isTestBuild: AppSigning.isTestBuild) }
+
+    static func defaults(isTestBuild: Bool) -> UserDefaults {
+        isTestBuild ? UserDefaults(suiteName: testSuiteName)! : .standard
+    }
+
+    static func keyStore(isTestBuild: Bool) -> HistoryKeyStore {
+        isTestBuild ? HistoryKeyStore(service: testKeychainService) : HistoryKeyStore()
+    }
 }
 
 /// Where the history key lives: one generic password item in the user's Keychain. The service and
@@ -216,6 +275,8 @@ extension HistoryVault {
     ///   holds the same items.
     /// - Anything that can't be read is copied into the backups list first. Damaged data is then
     ///   removed so the app can save again.
+    /// - An envelope from a newer EchoLena is left alone and saving is blocked, so an older
+    ///   version can't destroy a history it doesn't understand.
     /// - With the key unavailable (Keychain locked, refused or another error) nothing is changed
     ///   or saved: the app shows whatever plain text is there and tries again on the next launch.
     static func planLoad(saved: SavedHistory, key: HistoryKeyState) -> HistoryLoadPlan {
@@ -223,11 +284,17 @@ extension HistoryVault {
             return HistoryLoadPlan(history: readableHistory(saved.legacyPlainText), changes: [], savingBlocked: true)
         }
 
+        if let encrypted = saved.encrypted,
+           let version = envelopeFormatVersion(of: encrypted), version > formatVersion {
+            return HistoryLoadPlan(history: readableHistory(saved.legacyPlainText), changes: [], savingBlocked: true)
+        }
+
         var changes: [HistoryStorageChange] = []
         var history: Data?
 
         if let encrypted = saved.encrypted {
-            if let plain = try? open(encrypted, using: keyData) {
+            if let plain = try? open(encrypted, using: keyData),
+               (try? ClipboardHistory.decode(data: plain)) != nil {
                 history = plain
                 if let legacy = saved.legacyPlainText, sameItems(legacy, plain) {
                     changes.append(.removeLegacy)

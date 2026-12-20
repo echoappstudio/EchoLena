@@ -48,7 +48,8 @@ enum FinderIcon {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, EchoLenaViewControllerDelegate {
-    private let keyStore = HistoryKeyStore()
+    private let keyStore = HistoryLocation.keyStore
+    private let historyDefaults = HistoryLocation.defaults
     private var historyKey: Data?
     /// Set when the saved history couldn't be read safely (Keychain unavailable): this run must
     /// not save over it. The next launch tries again.
@@ -273,8 +274,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, EchoLenaViewController
         if case .available(let data) = key {
             historyKey = data
         }
-        let plan = HistoryVault.planLoad(saved: SavedHistory.load(from: .standard), key: key)
-        SavedHistory.apply(plan.changes, to: .standard, key: historyKey)
+        let plan = HistoryVault.planLoad(saved: SavedHistory.load(from: historyDefaults), key: key)
+        SavedHistory.apply(plan.changes, to: historyDefaults, key: historyKey)
         historySavingBlocked = plan.savingBlocked
         guard let data = plan.history,
               let restored = try? ClipboardHistory.decode(data: data, maxRecentItems: storedRecentLimit) else {
@@ -287,7 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, EchoLenaViewController
         guard !historySavingBlocked, let key = historyKey,
               let data = try? history.encoded(),
               let sealed = try? HistoryVault.seal(data, using: key) else { return }
-        UserDefaults.standard.set(sealed, forKey: SavedHistory.encryptedKey)
+        historyDefaults.set(sealed, forKey: SavedHistory.encryptedKey)
     }
 }
 

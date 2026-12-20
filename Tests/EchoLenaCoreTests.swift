@@ -284,6 +284,19 @@ private func testHistoryVaultRoundTripAndFailures() {
     expect((try? HistoryVault.open(sealed, using: Data())) == nil, "an empty key cannot open the history")
 }
 
+private func testTestBuildsUseTheirOwnHistoryLocation() {
+    expect(AppSigning.isTestBuild, "this ad-hoc test binary counts as a test build")
+    expect(AppSigning.isTestBuild(flags: 0x0002, hasCertificates: false), "an ad-hoc signature is a test build")
+    expect(AppSigning.isTestBuild(flags: 0x20002, hasCertificates: false), "a linker-signed binary is a test build")
+    expect(AppSigning.isTestBuild(flags: 0, hasCertificates: false), "an unsigned binary is a test build")
+    expect(!AppSigning.isTestBuild(flags: 0, hasCertificates: true), "a signed build keeps the real history")
+
+    expect(HistoryLocation.defaults(isTestBuild: true) !== UserDefaults.standard, "a test build gets its own preferences")
+    expect(HistoryLocation.defaults(isTestBuild: false) === UserDefaults.standard, "a signed build uses the real preferences")
+    expect(HistoryLocation.keyStore(isTestBuild: true).service != HistoryKeyStore.service, "a test build gets its own Keychain service")
+    expect(HistoryLocation.keyStore(isTestBuild: false).service == HistoryKeyStore.service, "a signed build uses the real Keychain service")
+}
+
 private func testHistoryMigrationKeepsEveryItem() throws {
     let original = try makeSavedHistory()
     let legacy = try original.encoded()
@@ -376,6 +389,25 @@ private func testUnreadableHistoryIsBackedUpAndBackupsAreNeverReplaced() throws 
         "a key that doesn't open the history keeps it as a backup instead of losing it"
     )
 
+    let notAHistory = try HistoryVault.seal(Data("not a history".utf8), using: key)
+    let undecodable = HistoryVault.planLoad(
+        saved: SavedHistory(legacyPlainText: nil, encrypted: notAHistory, backups: []),
+        key: .available(key)
+    )
+    expect(
+        undecodable.changes == [.appendBackup(notAHistory), .removeEncrypted],
+        "a history that decrypts but doesn't decode is backed up before it is replaced"
+    )
+
+    var newer = sealed
+    newer[newer.startIndex + HistoryVault.magic.count] = HistoryVault.formatVersion + 1
+    let newerPlan = HistoryVault.planLoad(
+        saved: SavedHistory(legacyPlainText: try history.encoded(), encrypted: newer, backups: []),
+        key: .available(key)
+    )
+    expect(newerPlan.changes.isEmpty, "a newer format is left in place")
+    expect(newerPlan.savingBlocked, "a newer format blocks saving for the run")
+
     let notHistory = Data("not a history".utf8)
     let legacyPlan = HistoryVault.planLoad(
         saved: SavedHistory(legacyPlainText: notHistory, encrypted: nil, backups: []),
@@ -411,6 +443,7 @@ struct CoreTestRunner {
         testUpdateInstallPolicyWaitsOnlyWhileTheShelfIsOpen()
         testUpdateSettingsAreInInfoPlist()
         testHistoryVaultRoundTripAndFailures()
+        testTestBuildsUseTheirOwnHistoryLocation()
         do {
             try testHistoryKeyUnavailableLeavesSavedDataAlone()
             try testUnreadableHistoryIsBackedUpAndBackupsAreNeverReplaced()

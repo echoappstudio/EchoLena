@@ -16,9 +16,11 @@ func check(_ condition: @autoclosure () -> Bool, _ message: String) {
 @main
 struct HistoryMigrationCheck {
     static func main() {
-        guard CommandLine.arguments.count == 2,
-              let legacy = Data(base64Encoded: CommandLine.arguments[1]) else {
-            fputs("usage: HistoryMigrationCheck <base64 history>\n", stderr)
+        // The copied history comes in on stdin, so it never shows up in the process list.
+        let input = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let legacy = Data(base64Encoded: input) else {
+            fputs("usage: HistoryMigrationCheck < base64 history\n", stderr)
             exit(2)
         }
 
