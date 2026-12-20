@@ -48,7 +48,11 @@ enum FinderIcon {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, EchoLenaViewControllerDelegate {
-    private let defaultsKey = "EchoLenaHistoryV1"
+    private let keyStore = HistoryKeyStore()
+    private var historyKey: Data?
+    /// Set when the saved history couldn't be read safely (Keychain unavailable): this run must
+    /// not save over it. The next launch tries again.
+    private var historySavingBlocked = false
     private let pausedKey = "EchoLenaRecordingPausedV1"
     private let recentLimitKey = "EchoLenaRecentLimitV1"
     private var statusItem: NSStatusItem!
@@ -265,7 +269,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, EchoLenaViewController
     }
 
     private func loadHistory() {
-        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+        let key = SavedHistory.keyState(from: keyStore)
+        if case .available(let data) = key {
+            historyKey = data
+        }
+        let plan = HistoryVault.planLoad(saved: SavedHistory.load(from: .standard), key: key)
+        SavedHistory.apply(plan.changes, to: .standard, key: historyKey)
+        historySavingBlocked = plan.savingBlocked
+        guard let data = plan.history,
               let restored = try? ClipboardHistory.decode(data: data, maxRecentItems: storedRecentLimit) else {
             return
         }
@@ -273,8 +284,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, EchoLenaViewController
     }
 
     private func saveHistory() {
-        guard let data = try? history.encoded() else { return }
-        UserDefaults.standard.set(data, forKey: defaultsKey)
+        guard !historySavingBlocked, let key = historyKey,
+              let data = try? history.encoded(),
+              let sealed = try? HistoryVault.seal(data, using: key) else { return }
+        UserDefaults.standard.set(sealed, forKey: SavedHistory.encryptedKey)
     }
 }
 
@@ -325,6 +338,16 @@ private func runSelfTest() -> Int32 {
     guard ShelfSkin.allCases.count == 6, ShelfSkin.builtInIcon == .signature, ShelfSkin.from(stored: "nonsense") == .signature,
           ShelfPreferences().showSourceIcons, ShelfPreferences().appIconFollowsSkin else {
         fputs("Self-test failed: skins and look defaults\n", stderr)
+        return 1
+    }
+    let historyKey = HistoryVault.newKey()
+    let sample = Data("EchoLena history".utf8)
+    guard let sealed = try? HistoryVault.seal(sample, using: historyKey),
+          sealed != sample,
+          (try? HistoryVault.open(sealed, using: historyKey)) == sample,
+          (try? HistoryVault.open(sealed, using: HistoryVault.newKey())) == nil,
+          (try? HistoryVault.open(sealed.dropLast(), using: historyKey)) == nil else {
+        fputs("Self-test failed: history encryption\n", stderr)
         return 1
     }
     for skin in ShelfSkin.allCases where skin != ShelfSkin.builtInIcon {
