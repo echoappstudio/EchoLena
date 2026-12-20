@@ -39,6 +39,9 @@ NEW_APP="$WORK_DIR/new/$APP_NAME.app"
 SERVER_LOG="$WORK_DIR/server.log"
 mkdir -p "$FEED_DIR" "$INSTALL_DIR" "$WORK_DIR/old" "$WORK_DIR/new"
 SERVER_PID=""
+HISTORY_KEY_SERVICE="com.echoapps.echolena"
+HISTORY_KEY_ACCOUNT="EchoLenaHistoryKeyV1"
+MADE_HISTORY_KEY=""
 
 cleanup() {
     status=$?
@@ -50,6 +53,9 @@ cleanup() {
     defaults delete "$DOMAIN" "$MARKER_KEY" >/dev/null 2>&1 || true
     defaults delete "$DOMAIN" EchoLenaSkinV1 >/dev/null 2>&1 || true
     defaults delete "$DOMAIN" EchoLenaFinderIconShownV1 >/dev/null 2>&1 || true
+    if [[ -n "$MADE_HISTORY_KEY" ]]; then
+        security delete-generic-password -s "$HISTORY_KEY_SERVICE" -a "$HISTORY_KEY_ACCOUNT" >/dev/null 2>&1 || true
+    fi
     if [[ -n "${TEST_KEYCHAIN:-}" ]]; then
         security delete-keychain "$TEST_KEYCHAIN" >/dev/null 2>&1 || true
     fi
@@ -189,6 +195,15 @@ quit_app() {
     done
     pkill -9 -x "$PROCESS" >/dev/null 2>&1 || true
 }
+
+# The app keeps its history key in the Keychain, and the two test copies have different code
+# hashes. Without a key they can share, the updated copy would get an access prompt that nobody
+# in CI can answer. This test makes the key itself, with an open ACL, and removes it afterwards.
+if ! security find-generic-password -s "$HISTORY_KEY_SERVICE" -a "$HISTORY_KEY_ACCOUNT" >/dev/null 2>&1; then
+    security add-generic-password -A -s "$HISTORY_KEY_SERVICE" -a "$HISTORY_KEY_ACCOUNT" \
+        -w "$(head -c 32 /dev/urandom | base64 | cut -c1-32)" >/dev/null
+    MADE_HISTORY_KEY="yes"
+fi
 
 ditto "$OLD_APP" "$INSTALLED_APP"
 MARKER="kept-$(date +%s)"
