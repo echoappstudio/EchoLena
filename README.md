@@ -37,7 +37,7 @@
 
 ## Privacy
 
-Clipboard history and preferences are stored locally in macOS `UserDefaults`. EchoLena sends nothing about your clipboard and has no analytics. It goes online only to check GitHub for updates, once an hour and when you choose **Check for Updates…**, and it installs an update only when the shelf is closed. Press the pause button whenever you do not want new copies saved.
+Clipboard history is stored locally, encrypted with a key held in your Mac's Keychain. Preferences live in macOS `UserDefaults`. EchoLena sends nothing about your clipboard and has no analytics. It goes online only to check GitHub for updates, once an hour and when you choose **Check for Updates…**, and it installs an update only when the shelf is closed. Press the pause button whenever you do not want new copies saved.
 
 <details>
 <summary>Build and test</summary>

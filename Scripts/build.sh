@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="1.4.1"
+VERSION="1.5.0"
 BUILD_DIR="$ROOT/.build"
 DIST_DIR="$ROOT/dist"
 APP="$DIST_DIR/EchoLena.app"
@@ -75,6 +75,7 @@ COMMON_ARGS=(
   -framework Sparkle
   -Xlinker -rpath -Xlinker @executable_path/../Frameworks
   "$ROOT/Sources/EchoLenaCore.swift"
+  "$ROOT/Sources/HistoryVault.swift"
   "$ROOT/Sources/Signature.swift"
   "$ROOT/Sources/Theme.swift"
   "$ROOT/Sources/MenuBarGlyph.swift"

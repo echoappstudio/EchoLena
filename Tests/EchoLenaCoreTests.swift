@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 var failures = 0
 
@@ -253,6 +254,183 @@ private func testTimeTextNamesTheSourceApp() {
     )
 }
 
+private func makeSavedHistory() throws -> ClipboardHistory {
+    var history = ClipboardHistory(maxRecentItems: 20)
+    history.record("Pinned note", at: Date(timeIntervalSince1970: 1_000), sourceApp: "com.apple.Safari")
+    let pinnedID = history.entries[0].id
+    history.togglePin(id: pinnedID)
+    history.record("Recent note", at: Date(timeIntervalSince1970: 2_000), sourceApp: "com.apple.Mail")
+    history.record("Another recent", at: Date(timeIntervalSince1970: 3_000))
+    return history
+}
+
+private func testHistoryVaultRoundTripAndFailures() {
+    let key = HistoryVault.newKey()
+    expect(key.count == HistoryVault.keyByteCount, "a history key is 256 bits")
+    let plain = Data("EchoLena history".utf8)
+    guard let sealed = try? HistoryVault.seal(plain, using: key) else {
+        expect(false, "sealing a history should work")
+        return
+    }
+    expect(sealed != plain, "the sealed history is not the plain text")
+    expect((try? HistoryVault.open(sealed, using: key)) == plain, "the right key opens the history")
+    expect((try? HistoryVault.open(sealed, using: HistoryVault.newKey())) == nil, "another key cannot open the history")
+
+    var damaged = sealed
+    damaged[damaged.count - 1] ^= 0xFF
+    expect((try? HistoryVault.open(damaged, using: key)) == nil, "a changed byte makes the history unreadable")
+    expect((try? HistoryVault.open(Data(sealed.dropLast(5)), using: key)) == nil, "a cut-off history is unreadable")
+    expect((try? HistoryVault.open(plain, using: key)) == nil, "plain text is not mistaken for a sealed history")
+    expect((try? HistoryVault.open(sealed, using: Data())) == nil, "an empty key cannot open the history")
+}
+
+private func testTestBuildsUseTheirOwnHistoryLocation() {
+    expect(AppSigning.isTestBuild, "this ad-hoc test binary counts as a test build")
+    expect(AppSigning.isTestBuild(flags: 0x0002, hasCertificates: false), "an ad-hoc signature is a test build")
+    expect(AppSigning.isTestBuild(flags: 0x20002, hasCertificates: false), "a linker-signed binary is a test build")
+    expect(AppSigning.isTestBuild(flags: 0, hasCertificates: false), "an unsigned binary is a test build")
+    expect(!AppSigning.isTestBuild(flags: 0, hasCertificates: true), "a signed build keeps the real history")
+
+    expect(HistoryLocation.defaults(isTestBuild: true) !== UserDefaults.standard, "a test build gets its own preferences")
+    expect(HistoryLocation.defaults(isTestBuild: false) === UserDefaults.standard, "a signed build uses the real preferences")
+    expect(HistoryLocation.keyStore(isTestBuild: true).service != HistoryKeyStore.service, "a test build gets its own Keychain service")
+    expect(HistoryLocation.keyStore(isTestBuild: false).service == HistoryKeyStore.service, "a signed build uses the real Keychain service")
+}
+
+private func testHistoryMigrationKeepsEveryItem() throws {
+    let original = try makeSavedHistory()
+    let legacy = try original.encoded()
+    let key = HistoryVault.newKey()
+
+    let plan = HistoryVault.planLoad(
+        saved: SavedHistory(legacyPlainText: legacy, encrypted: nil, backups: []),
+        key: .available(key)
+    )
+    expect(plan.history == legacy, "the plain-text history is shown while it is converted")
+    expect(!plan.savingBlocked, "a usable key does not block saving")
+    expect(HistoryKeyStore.service == "com.echoapps.echolena", "the Keychain item is named after the app, not a version, so an update finds the same key")
+
+    guard plan.changes.count == 1, case .migrate(let plain, let sealed) = plan.changes[0], plain == legacy else {
+        expect(false, "migration should save the sealed copy and remove the plain text only after a read-back")
+        return
+    }
+    let opened = try HistoryVault.open(sealed, using: key)
+    expect(opened == legacy, "the sealed copy opens to exactly the old history")
+    let restored = try ClipboardHistory.decode(data: opened, maxRecentItems: 20)
+    expect(restored.entries == original.entries, "every item and field survives migration")
+
+    let suite = "com.echoapps.echolena.coretests"
+    let defaults = UserDefaults(suiteName: suite)!
+    defaults.removePersistentDomain(forName: suite)
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(legacy, forKey: SavedHistory.legacyKey)
+    SavedHistory.apply(plan.changes, to: defaults, key: key)
+    expect(defaults.data(forKey: SavedHistory.legacyKey) == nil, "the plain text is removed only after the sealed copy reads back")
+    expect(defaults.data(forKey: SavedHistory.encryptedKey) == sealed, "the sealed copy is saved")
+
+    defaults.set(legacy, forKey: SavedHistory.legacyKey)
+    SavedHistory.apply([.migrate(legacy: legacy, sealed: sealed)], to: defaults, key: HistoryVault.newKey())
+    expect(defaults.data(forKey: SavedHistory.legacyKey) == legacy, "a copy that doesn't read back keeps the plain text")
+    expect(defaults.data(forKey: SavedHistory.encryptedKey) == nil, "the unverified copy is removed")
+
+    let secondLaunch = HistoryVault.planLoad(
+        saved: SavedHistory(legacyPlainText: nil, encrypted: sealed, backups: []),
+        key: .available(key)
+    )
+    expect(secondLaunch.history == legacy, "the next launch reads the sealed history")
+    expect(secondLaunch.changes.isEmpty, "nothing is written again when the history is already sealed")
+
+    let leftover = HistoryVault.planLoad(
+        saved: SavedHistory(legacyPlainText: legacy, encrypted: sealed, backups: []),
+        key: .available(key)
+    )
+    expect(leftover.changes == [.removeLegacy], "a matching plain-text copy left by a crash is removed")
+}
+
+private func testHistoryKeyUnavailableLeavesSavedDataAlone() throws {
+    let history = try makeSavedHistory()
+    let plain = try history.encoded()
+    let key = HistoryVault.newKey()
+    let sealed = try HistoryVault.seal(plain, using: key)
+    let saved = SavedHistory(legacyPlainText: plain, encrypted: sealed, backups: [Data("older backup".utf8)])
+
+    let plan = HistoryVault.planLoad(saved: saved, key: .unavailable)
+    expect(plan.savingBlocked, "an unavailable key blocks saving for the run")
+    expect(plan.changes.isEmpty, "an unavailable key changes nothing on disk")
+    expect(plan.history == plain, "the plain-text history is still shown")
+
+    expect(HistoryKeyState(.failed(errSecAuthFailed)) == .unavailable, "a Keychain error is not a missing key")
+    expect(HistoryKeyState(.failed(errSecInteractionNotAllowed)) == .unavailable, "a locked Keychain is not a missing key")
+    expect(HistoryKeyState(.missing) == .unavailable, "without a key nothing can be decrypted")
+    expect(HistoryKeyState(.found(key)) == .available(key), "a found key is used")
+}
+
+private func testUnreadableHistoryIsBackedUpAndBackupsAreNeverReplaced() throws {
+    let history = try makeSavedHistory()
+    let key = HistoryVault.newKey()
+    let sealed = try HistoryVault.seal(try history.encoded(), using: key)
+
+    var damaged = sealed
+    damaged[damaged.count - 1] ^= 0xFF
+    let plan = HistoryVault.planLoad(
+        saved: SavedHistory(legacyPlainText: nil, encrypted: damaged, backups: [Data("first backup".utf8)]),
+        key: .available(key)
+    )
+    expect(plan.history == nil, "damaged history shows an empty shelf")
+    expect(plan.changes == [.appendBackup(damaged), .removeEncrypted], "damaged history is kept as a backup before it is removed")
+    expect(!plan.savingBlocked, "the app can save again after the damaged copy is set aside")
+
+    let missingKeyPlan = HistoryVault.planLoad(
+        saved: SavedHistory(legacyPlainText: nil, encrypted: sealed, backups: []),
+        key: .available(HistoryVault.newKey())
+    )
+    expect(
+        missingKeyPlan.changes == [.appendBackup(sealed), .removeEncrypted],
+        "a key that doesn't open the history keeps it as a backup instead of losing it"
+    )
+
+    let notAHistory = try HistoryVault.seal(Data("not a history".utf8), using: key)
+    let undecodable = HistoryVault.planLoad(
+        saved: SavedHistory(legacyPlainText: nil, encrypted: notAHistory, backups: []),
+        key: .available(key)
+    )
+    expect(
+        undecodable.changes == [.appendBackup(notAHistory), .removeEncrypted],
+        "a history that decrypts but doesn't decode is backed up before it is replaced"
+    )
+
+    var newer = sealed
+    newer[newer.startIndex + HistoryVault.magic.count] = HistoryVault.formatVersion + 1
+    let newerPlan = HistoryVault.planLoad(
+        saved: SavedHistory(legacyPlainText: try history.encoded(), encrypted: newer, backups: []),
+        key: .available(key)
+    )
+    expect(newerPlan.changes.isEmpty, "a newer format is left in place")
+    expect(newerPlan.savingBlocked, "a newer format blocks saving for the run")
+
+    let notHistory = Data("not a history".utf8)
+    let legacyPlan = HistoryVault.planLoad(
+        saved: SavedHistory(legacyPlainText: notHistory, encrypted: nil, backups: []),
+        key: .available(key)
+    )
+    expect(
+        legacyPlan.changes == [.appendBackup(notHistory), .removeLegacy],
+        "unreadable plain text is kept as a backup too"
+    )
+
+    let suite = "com.echoapps.echolena.coretests"
+    let defaults = UserDefaults(suiteName: suite)!
+    defaults.removePersistentDomain(forName: suite)
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set([Data("first backup".utf8)], forKey: SavedHistory.backupsKey)
+    SavedHistory.apply(plan.changes, to: defaults)
+    expect(
+        defaults.array(forKey: SavedHistory.backupsKey) as? [Data] == [Data("first backup".utf8), damaged],
+        "an earlier backup is kept and the unreadable copy is added after it"
+    )
+    expect(defaults.data(forKey: SavedHistory.encryptedKey) == nil, "the unreadable copy is gone from the live slot")
+}
+
 @main
 struct CoreTestRunner {
     static func main() {
@@ -264,6 +442,15 @@ struct CoreTestRunner {
         testTimeAndSummaryText()
         testUpdateInstallPolicyWaitsOnlyWhileTheShelfIsOpen()
         testUpdateSettingsAreInInfoPlist()
+        testHistoryVaultRoundTripAndFailures()
+        testTestBuildsUseTheirOwnHistoryLocation()
+        do {
+            try testHistoryKeyUnavailableLeavesSavedDataAlone()
+            try testUnreadableHistoryIsBackedUpAndBackupsAreNeverReplaced()
+        } catch {
+            failures += 1
+            fputs("FAIL: saved history tests threw \(error)\n", stderr)
+        }
         testLinksAreRecognised()
         testTimeTextNamesTheSourceApp()
         testSkinPalettesAreReadable()
@@ -274,6 +461,12 @@ struct CoreTestRunner {
         } catch {
             failures += 1
             fputs("FAIL: source app round trip threw \(error)\n", stderr)
+        }
+        do {
+            try testHistoryMigrationKeepsEveryItem()
+        } catch {
+            failures += 1
+            fputs("FAIL: history migration threw \(error)\n", stderr)
         }
         do {
             try testClearRecentKeepsPinsAndArchiveRoundTrips()
