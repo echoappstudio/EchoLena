@@ -39,9 +39,6 @@ NEW_APP="$WORK_DIR/new/$APP_NAME.app"
 SERVER_LOG="$WORK_DIR/server.log"
 mkdir -p "$FEED_DIR" "$INSTALL_DIR" "$WORK_DIR/old" "$WORK_DIR/new"
 SERVER_PID=""
-HISTORY_KEY_SERVICE="com.echoapps.echolena"
-HISTORY_KEY_ACCOUNT="EchoLenaHistoryKeyV1"
-MADE_HISTORY_KEY=""
 
 cleanup() {
     status=$?
@@ -53,9 +50,6 @@ cleanup() {
     defaults delete "$DOMAIN" "$MARKER_KEY" >/dev/null 2>&1 || true
     defaults delete "$DOMAIN" EchoLenaSkinV1 >/dev/null 2>&1 || true
     defaults delete "$DOMAIN" EchoLenaFinderIconShownV1 >/dev/null 2>&1 || true
-    if [[ -n "$MADE_HISTORY_KEY" ]]; then
-        security delete-generic-password -s "$HISTORY_KEY_SERVICE" -a "$HISTORY_KEY_ACCOUNT" >/dev/null 2>&1 || true
-    fi
     if [[ -n "${TEST_KEYCHAIN:-}" ]]; then
         security delete-keychain "$TEST_KEYCHAIN" >/dev/null 2>&1 || true
     fi
@@ -196,14 +190,29 @@ quit_app() {
     pkill -9 -x "$PROCESS" >/dev/null 2>&1 || true
 }
 
-# The app keeps its history key in the Keychain, and the two test copies have different code
-# hashes. Without a key they can share, the updated copy would get an access prompt that nobody
-# in CI can answer. This test makes the key itself, with an open ACL, and removes it afterwards.
-if ! security find-generic-password -s "$HISTORY_KEY_SERVICE" -a "$HISTORY_KEY_ACCOUNT" >/dev/null 2>&1; then
-    security add-generic-password -A -s "$HISTORY_KEY_SERVICE" -a "$HISTORY_KEY_ACCOUNT" \
-        -w "$(head -c 32 /dev/urandom | base64 | cut -c1-32)" >/dev/null
-    MADE_HISTORY_KEY="yes"
+# The app keeps its history key in the Keychain. The two test copies have different code
+# hashes and no team ID, so each matches only by its own cdhash: the updated copy would be
+# refused (or prompted, with nobody to answer) unless the key's partition list names both.
+# The key is made in the throwaway test keychain with an open ACL, and deleting that
+# keychain removes it afterwards.
+HISTORY_KEY_SERVICE="com.echoapps.echolena"
+HISTORY_KEY_ACCOUNT="EchoLenaHistoryKeyV1"
+security add-generic-password -A -s "$HISTORY_KEY_SERVICE" -a "$HISTORY_KEY_ACCOUNT" \
+    -w "$(head -c 32 /dev/urandom | base64 | cut -c1-32)" "$TEST_KEYCHAIN" \
+    || { echo "Could not make the history key in the test keychain." >&2; exit 1; }
+RUNNER_ARCH="$(uname -m)"
+[[ "$RUNNER_ARCH" == "x86_64" ]] && SIGN_ARCH="x86_64" || SIGN_ARCH="arm64"
+OLD_CDHASH="$(codesign -dvvv --arch "$SIGN_ARCH" "$OLD_APP" 2>&1 | sed -n 's/^CDHash=//p')"
+NEW_CDHASH="$(codesign -dvvv --arch "$SIGN_ARCH" "$NEW_APP" 2>&1 | sed -n 's/^CDHash=//p')"
+if [[ -z "$OLD_CDHASH" || -z "$NEW_CDHASH" ]]; then
+    echo "Could not read the cdhash of the test copies for $SIGN_ARCH." >&2
+    exit 1
 fi
+security set-generic-password-partition-list \
+    -S "apple-tool:,apple:,cdhash:$OLD_CDHASH,cdhash:$NEW_CDHASH" \
+    -s "$HISTORY_KEY_SERVICE" -a "$HISTORY_KEY_ACCOUNT" \
+    -k "$TEST_KEYCHAIN_PASSWORD" "$TEST_KEYCHAIN" \
+    || { echo "Could not set the history key's partition list." >&2; exit 1; }
 
 ditto "$OLD_APP" "$INSTALLED_APP"
 MARKER="kept-$(date +%s)"
@@ -234,8 +243,12 @@ for _ in {1..60}; do
     if [[ "$(archive_requests)" -gt 0 ]]; then break; fi
     sleep 1
 done
-test "$(feed_requests)" -ge 1
-test "$(archive_requests)" -ge 1
+FEED_REQUESTS="$(feed_requests)"
+ARCHIVE_REQUESTS="$(archive_requests)"
+if [[ "$FEED_REQUESTS" -lt 1 || "$ARCHIVE_REQUESTS" -lt 1 ]]; then
+    echo "Expected a feed check and a download; got feed $FEED_REQUESTS, archive $ARCHIVE_REQUESTS." >&2
+    exit 1
+fi
 sleep 20
 test "$(installed_build)" = "$OLD_BUILD"
 quit_app
